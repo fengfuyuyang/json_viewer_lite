@@ -78,7 +78,7 @@ async function assertScrollAligned(page, atBottom = false) {
   await frame(page);
   const panes = await page.locator('.jvd-input-label:not([hidden])').evaluateAll(labels =>
     labels.map(label => {
-      const input = label.querySelector('.jvd-input');
+      const input = label.querySelector('.jvd-scroll-surface');
       const overlay = label.querySelector('.jvd-editor-diff');
       const gutter = label.querySelector('.jvd-input-gutter');
       const rect = input.getBoundingClientRect();
@@ -120,10 +120,10 @@ async function testLargeJson(standalone) {
     await compare(page, [JSON.stringify(base), JSON.stringify(other)]);
     await assertContained(page);
     await page.getByRole('button', { name: '最后一处差异', exact: true }).click();
-    const positions = await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.map(input => input.scrollTop));
+    const positions = await page.locator('.jvd-scroll-surface:visible').evaluateAll(inputs => inputs.map(input => input.scrollTop));
     assert.ok(positions.every(position => position > 0), 'difference navigation must position both editors');
     await assertScrollAligned(page);
-    await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.forEach(input => {
+    await page.locator('.jvd-scroll-surface:visible').evaluateAll(inputs => inputs.forEach(input => {
       input.scrollTop = input.scrollHeight;
       input.dispatchEvent(new Event('scroll'));
     }));
@@ -142,7 +142,7 @@ async function testLongLines() {
   try {
     const payload = `${'x'.repeat(6000)}TARGET_END`;
     await compare(page, [JSON.stringify({ payload, value: 1 }), JSON.stringify({ payload, value: 2 })]);
-    await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.forEach(input => {
+    await page.locator('.jvd-scroll-surface:visible').evaluateAll(inputs => inputs.forEach(input => {
       input.scrollTop = input.scrollHeight;
       input.scrollLeft = input.scrollWidth;
       input.dispatchEvent(new Event('scroll'));
@@ -151,7 +151,7 @@ async function testLongLines() {
     await page.locator('.jvd-search input').fill('TARGET_END');
     await page.getByRole('button', { name: '下一个搜索结果 (Enter)', exact: true }).click();
     const position = await page.locator('.jvd-current-search').evaluate(mark => {
-      const input = mark.closest('.jvd-input-area').querySelector('.jvd-input');
+      const input = mark.closest('.jvd-input-area').querySelector('.jvd-scroll-surface');
       const range = document.createRange();
       range.selectNodeContents(mark);
       const rect = range.getBoundingClientRect();
@@ -187,7 +187,7 @@ async function testMobile(width, height) {
         assert.ok(pane.top >= layout[index - 1].bottom, 'mobile panes must stack without overlap');
       }
     });
-    for (const input of await page.locator('.jvd-input:visible').all()) {
+    for (const input of await page.locator('.jvd-scroll-surface:visible').all()) {
       await input.scrollIntoViewIfNeeded();
       const rect = await input.boundingBox();
       assert.ok(rect.y >= 0 && rect.y + rect.height <= height + 1,
@@ -281,14 +281,14 @@ async function testNavigationWithMissingLines() {
     for (const other of [removed, added]) {
       await compare(page, [JSON.stringify(base), JSON.stringify(other)]);
       await page.getByRole('button', { name: '最后一处差异', exact: true }).click();
-      const positions = await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.map(input => input.scrollTop));
+      const positions = await page.locator('.jvd-scroll-surface:visible').evaluateAll(inputs => inputs.map(input => input.scrollTop));
       assert.ok(positions.every(position => position > 0), 'insertions and deletions must position both editors');
       await assertScrollAligned(page);
     }
     await page.getByRole('button', { name: '比较共同基准与两个版本', exact: true }).click();
     await compare(page, [JSON.stringify(base), JSON.stringify(removed), JSON.stringify({ ...base, item_0599: 999 })]);
     await page.getByRole('button', { name: '最后一处差异', exact: true }).click();
-    const positions = await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.map(input => input.scrollTop));
+    const positions = await page.locator('.jvd-scroll-surface:visible').evaluateAll(inputs => inputs.map(input => input.scrollTop));
     assert.equal(positions.length, 3);
     assert.ok(positions.every(position => position > 0), 'three-way navigation must also position the unchanged version');
     await assertScrollAligned(page);
@@ -336,7 +336,7 @@ async function testSearchLimit() {
 async function topLines(page) {
   await frame(page);
   return page.locator('.jvd-input-label:visible').evaluateAll(labels => labels.map(label => {
-    const input = label.querySelector('textarea');
+    const input = label.querySelector('.jvd-scroll-surface');
     const rows = [...label.querySelector('.jvd-editor-diff').children];
     const row = rows.findLast(row => row.offsetTop <= input.scrollTop) || rows[0];
     return { top: input.scrollTop, left: input.scrollLeft, text: row?.textContent };
@@ -353,23 +353,23 @@ async function testSynchronizedScroll() {
     const other = { ...base };
     for (let i = 0; i < 100; i++) other[`item_0100_extra_${String(i).padStart(3, '0')}`] = i;
     await compare(page, [JSON.stringify(base), JSON.stringify(other)]);
-    await page.locator('.jvd-input').nth(0).evaluate(input => { input.scrollTop = 7200; });
+    await page.locator('.jvd-scroll-surface:visible').nth(0).evaluate(input => { input.scrollTop = 7200; });
     let positions = await topLines(page);
     assert.equal(positions[0].text, positions[1].text, 'synchronized panes must show corresponding lines after insertions');
-    assert.ok(Math.abs(positions[1].top - positions[0].top - 1800) <= 1);
-    await page.locator('.jvd-input').nth(0).evaluate(input => { input.scrollLeft = 120; });
+    assert.ok(Math.abs(positions[1].top - positions[0].top) <= 1);
+    await page.locator('.jvd-scroll-surface:visible').nth(0).evaluate(input => { input.scrollLeft = 120; });
     positions = await topLines(page);
     assert.equal(positions[1].left, 120, 'horizontal scrolling must follow the active pane');
     await page.getByRole('checkbox', { name: '同步滚动', exact: true }).uncheck();
     const previous = positions[1].top;
-    await page.locator('.jvd-input').nth(0).evaluate(input => { input.scrollTop += 180; });
+    await page.locator('.jvd-scroll-surface:visible').nth(0).evaluate(input => { input.scrollTop += 180; });
     positions = await topLines(page);
     assert.equal(positions[1].top, previous, 'disabled synchronization must leave the other pane untouched');
-    await page.locator('.jvd-input').nth(0).focus();
+    await page.locator('.jvd-scroll-surface:visible').nth(0).focus();
     await page.getByRole('checkbox', { name: '同步滚动', exact: true }).check();
     positions = await topLines(page);
     assert.equal(positions[0].text, positions[1].text);
-    await page.locator('.jvd-input').nth(1).hover();
+    await page.locator('.jvd-scroll-surface:visible').nth(1).hover();
     await page.mouse.wheel(0, 360);
     await page.waitForTimeout(150);
     positions = await topLines(page);
@@ -378,7 +378,7 @@ async function testSynchronizedScroll() {
     await page.waitForTimeout(150);
     assert.deepEqual(await topLines(page), positions, 'programmatic scroll events must not create a feedback loop');
     await page.getByRole('checkbox', { name: '同步滚动', exact: true }).uncheck();
-    await page.locator('.jvd-input').nth(1).evaluate(input => { input.scrollTop += 180; });
+    await page.locator('.jvd-scroll-surface:visible').nth(1).evaluate(input => { input.scrollTop += 180; });
     const independent = await topLines(page);
     assert.equal(independent[0].top, positions[0].top);
     await page.getByRole('checkbox', { name: '同步滚动', exact: true }).check();
@@ -394,7 +394,7 @@ async function testSynchronizedScroll() {
 async function assertWrappedLayout(page) {
   await frame(page);
   const layouts = await page.locator('.jvd-input-label:visible').evaluateAll(labels => labels.map(label => {
-    const input = label.querySelector('textarea');
+    const input = label.querySelector('.jvd-scroll-surface');
     const overlay = label.querySelector('.jvd-editor-diff');
     const rows = [...overlay.children];
     const gutterRows = [...label.querySelector('.jvd-input-gutter').children];
@@ -408,7 +408,7 @@ async function assertWrappedLayout(page) {
   layouts.forEach(layout => {
     assert.ok(layout.scrollWidth <= layout.width + 1, 'wrapped text must not need horizontal scrolling');
     assert.ok(Math.abs(layout.textHeight - layout.overlayHeight) <= 1,
-      `native textarea and highlighted text must wrap identically (${layout.textHeight}/${layout.overlayHeight})`);
+      `comparison viewport must retain the full aligned height (${layout.textHeight}/${layout.overlayHeight})`);
     assert.equal(layout.rows.length, layout.gutter.length);
     layout.rows.forEach((row, index) => {
       assert.equal(row.height, layout.gutter[index].height, 'wrapped line numbers must match highlight row heights');
@@ -431,7 +431,7 @@ async function testWrappedLines() {
     await page.locator('.jvd-search input').fill('TARGET_END');
     await page.getByRole('button', { name: '下一个搜索结果 (Enter)', exact: true }).click();
     const position = await page.locator('.jvd-current-search').evaluate(mark => {
-      const input = mark.closest('.jvd-input-area').querySelector('textarea');
+      const input = mark.closest('.jvd-input-area').querySelector('.jvd-scroll-surface');
       const range = document.createRange();
       range.selectNodeContents(mark);
       const rect = range.getBoundingClientRect();
@@ -448,7 +448,7 @@ async function testWrappedLines() {
     await page.getByRole('checkbox', { name: '自动换行', exact: true }).uncheck();
     const after = await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.map(input => input.value));
     assert.deepEqual(after, before, 'soft wrapping must not modify JSON or insert newlines');
-    const overflow = await page.locator('.jvd-input:visible').evaluateAll(inputs =>
+    const overflow = await page.locator('.jvd-scroll-surface:visible').evaluateAll(inputs =>
       inputs.map(input => input.scrollWidth > input.clientWidth));
     assert.ok(overflow.every(Boolean), 'turning off wrapping must restore horizontal scrolling');
     await assertScrollAligned(page);
@@ -471,14 +471,14 @@ async function testWrappedThreeWayScroll() {
     for (let i = 0; i < 80; i++) b[`item_0100_extra_${String(i).padStart(3, '0')}`] = i;
     await compare(page, [JSON.stringify(base), JSON.stringify(a), JSON.stringify(b)]);
     await assertWrappedLayout(page);
-    await page.locator('.jvd-input').nth(0).evaluate(input => {
+    await page.locator('.jvd-scroll-surface:visible').nth(0).evaluate(input => {
       const row = input.closest('.jvd-input-area').querySelector('.jvd-editor-diff').children[300];
       input.scrollTop = row.offsetTop + 5;
     });
     let positions = await topLines(page);
     assert.equal(positions[0].text, positions[1].text);
     assert.equal(positions[0].text, positions[2].text);
-    await page.locator('.jvd-input').nth(2).hover();
+    await page.locator('.jvd-scroll-surface:visible').nth(2).hover();
     await page.mouse.wheel(0, 360);
     await page.waitForTimeout(150);
     positions = await topLines(page);
@@ -515,6 +515,141 @@ async function testWrappedInvalidInput() {
   }
 }
 
+async function alignedPanes(page) {
+  await frame(page);
+  return page.locator('.jvd-input-label:visible').evaluateAll(labels => labels.map(label => {
+    const gutter = [...label.querySelector('.jvd-input-gutter').children];
+    const overlay = label.querySelector('.jvd-editor-diff');
+    return [...overlay.children].map((row, index) => ({
+      text: row.querySelector('.jvd-code')?.dataset.text ?? '',
+      line: row.dataset.line ?? null, gutter: gutter[index]?.textContent,
+      top: row.offsetTop, height: row.offsetHeight, gap: row.classList.contains('jvd-gap'),
+    }));
+  }));
+}
+
+function assertAlignedPanes(panes) {
+  panes.forEach(pane => {
+    assert.equal(pane.length, panes[0].length, 'all panes must include every alignment row');
+    pane.forEach((row, index) => {
+      assert.equal(row.top, panes[0][index].top, 'corresponding rows must share a vertical position');
+      assert.equal(row.height, panes[0][index].height, 'wrapped alignment rows must share a height');
+      if (row.gap) {
+        assert.equal(row.text, '', 'missing keys must be represented by empty rows');
+        assert.equal(row.line, null, 'placeholder rows must not invent source line numbers');
+        assert.equal(row.gutter, '', 'placeholder rows must have an empty gutter');
+      } else {
+        assert.equal(row.gutter, row.line, 'real rows must retain their original source line numbers');
+      }
+    });
+  });
+}
+
+async function testMissingKeyPlaceholders(width, height, wrapped) {
+  const page = await openDiff(width, height, true);
+  try {
+    if (wrapped) await page.getByRole('checkbox', { name: '自动换行', exact: true }).check();
+    const fixtures = [
+      [{ a: 1, b: 2 }, { b: 2, c: 3 }],
+      [{ a: { id: 1, long: 'word '.repeat(100) }, b: 2, keep: 9 },
+        { b: 2, c: { id: 1, long: 'word '.repeat(100) }, keep: 9 }],
+      [{ a: [{ id: 1 }, 2], b: 2 }, { b: 2, c: [{ id: 1 }, 2] }],
+      [{ a: null, b: false }, { b: false, c: 0 }],
+    ];
+    for (const values of fixtures) {
+      await compare(page, values.map(value => JSON.stringify(value)));
+      const panes = await alignedPanes(page);
+      assertAlignedPanes(panes);
+      const aIndex = panes[0].findIndex(row => row.text.includes('"a":'));
+      const cIndex = panes[1].findIndex(row => row.text.includes('"c":'));
+      const bIndex = panes[0].findIndex(row => row.text.includes('"b":'));
+      assert.ok(aIndex >= 0 && cIndex >= 0 && bIndex >= 0);
+      assert.equal(panes[1][aIndex].gap, true);
+      assert.equal(panes[0][cIndex].gap, true);
+      assert.ok(panes[1][bIndex].text.includes('"b":'), 'the common key must align even when trailing commas differ');
+      const idIndex = panes[0].findIndex(row => row.text.includes('"id":'));
+      if (idIndex >= 0) assert.equal(panes[1][idIndex].gap, true,
+        'identical nested key names under different parents must not be paired');
+      const source = await page.locator('.jvd-input:visible').evaluateAll(inputs => inputs.map(input => input.value));
+      source.forEach((text, index) => {
+        assert.deepEqual(JSON.parse(text), values[index]);
+        assert.equal(text, JSON.stringify(values[index], null, 2), 'placeholder lines must not be inserted into editable JSON');
+      });
+      await page.getByRole('button', { name: '最后一处差异', exact: true }).click();
+      await assertScrollAligned(page);
+      if (values[0].keep !== undefined) {
+        await page.locator('.jvd-scroll-surface:visible').evaluateAll(surfaces =>
+          surfaces.forEach(surface => { surface.scrollTop = 0; }));
+        await saveScreenshot(page, wrapped ? 'missing-keys-wrapped-mobile' : 'missing-keys-desktop');
+      }
+    }
+  } finally {
+    await page.close();
+  }
+}
+
+async function testThreeWayPlaceholders() {
+  const page = await openDiff(1280, 800);
+  try {
+    await page.getByRole('button', { name: '比较共同基准与两个版本', exact: true }).click();
+    await page.getByRole('checkbox', { name: '自动换行', exact: true }).check();
+    const base = { keep: 1, z: 2 };
+    const a = { a: { id: 1, long: 'word '.repeat(60) }, keep: 1, z: 2 };
+    const b = { b: { id: 1, long: 'short' }, keep: 1, z: 2 };
+    await compare(page, [base, a, b].map(value => JSON.stringify(value)));
+    const panes = await alignedPanes(page);
+    assertAlignedPanes(panes);
+    const aIndex = panes[1].findIndex(row => row.text.includes('"a":'));
+    const bIndex = panes[2].findIndex(row => row.text.includes('"b":'));
+    assert.equal(panes[0][aIndex].gap, true);
+    assert.equal(panes[2][aIndex].gap, true);
+    assert.equal(panes[0][bIndex].gap, true);
+    assert.equal(panes[1][bIndex].gap, true);
+    assert.equal(await page.locator('.jvd-conflict').count(), 0, 'independently added keys must not be marked as conflicts');
+    await saveScreenshot(page, 'missing-keys-three-way');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assertAlignedPanes(await alignedPanes(page));
+  } finally {
+    await page.close();
+  }
+}
+
+async function testEditingWithPlaceholders() {
+  const page = await openDiff();
+  try {
+    await compare(page, ['{"a":1,"b":2}', '{"b":2,"c":3}']);
+    await page.getByRole('button', { name: '编辑对比 JSON', exact: true }).click();
+    const input = page.locator('.jvd-input').nth(1);
+    const updated = JSON.stringify({ a: 1, b: 2, c: 3 }, null, 2);
+    await input.fill(updated);
+    await page.waitForTimeout(350);
+    assert.equal(await input.evaluate(element => element === document.activeElement), true,
+      'live comparison must not interrupt typing');
+    await page.getByRole('button', { name: '完成对比 JSON', exact: true }).click();
+    assert.equal(await page.locator('.jvd-input-area.is-editing').count(), 0,
+      'finishing editing must return to the aligned comparison view');
+    assertAlignedPanes(await alignedPanes(page));
+    assert.equal(await input.inputValue(), updated);
+    await page.locator('.jvd-scroll-surface:visible').nth(1).focus();
+    await page.keyboard.press('Control+a');
+    assert.equal(await page.evaluate(() => {
+      const selection = getSelection();
+      return document.querySelectorAll('.jvd-editor-diff')[1].contains(selection.anchorNode) &&
+        document.querySelectorAll('.jvd-editor-diff')[1].contains(selection.focusNode);
+    }), true, 'select-all in a comparison pane must not select the toolbar or the other pane');
+    await page.getByRole('button', { name: '编辑对比 JSON', exact: true }).click();
+    await input.fill('{');
+    await page.getByRole('button', { name: '完成对比 JSON', exact: true }).click();
+    assert.match(await page.locator('.jvd-error').textContent(), /格式错误/);
+    assert.equal(await input.evaluate(element => element === document.activeElement), true);
+    await input.fill(updated);
+    await page.getByRole('button', { name: '完成对比 JSON', exact: true }).click();
+    assertAlignedPanes(await alignedPanes(page));
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   browser = await chromium.launch({
     headless: true,
@@ -536,8 +671,12 @@ async function main() {
     await testWrappedLines();
     await testWrappedThreeWayScroll();
     await testWrappedInvalidInput();
+    await testMissingKeyPlaceholders(1280, 800, false);
+    await testMissingKeyPlaceholders(390, 844, true);
+    await testThreeWayPlaceholders();
+    await testEditingWithPlaceholders();
     assert.deepEqual(errors, [], 'browser must not report uncaught errors');
-    console.log('diff browser regression tests passed (13 scenarios)');
+    console.log('diff browser regression tests passed (17 scenarios)');
   } finally {
     await browser.close();
   }

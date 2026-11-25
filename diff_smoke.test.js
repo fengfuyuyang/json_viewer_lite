@@ -16,7 +16,9 @@ const core = [
   extract('function diffLineRanges(left, right)', 'function copyLegacy(text)'),
   extract('const lcsRows = (leftLines, rightLines)', 'const createThreeWayRows ='),
   extract('const createThreeWayRows = (baseLines, versionALines, versionBLines)', 'const createTwoWayRows ='),
+  extract('const createTwoWayRows = (pairRows)', 'let diffHunks = []'),
   `globalThis.createThreeWayRows = createThreeWayRows;`,
+  `globalThis.twoWay = (a, b) => createTwoWayRows(lcsRows(a, b));`,
 ].join('\n');
 const context = vm.createContext({});
 vm.runInContext(core, context);
@@ -48,4 +50,31 @@ const deleteModifyConflict = compare(['a', 'b', 'c'], ['a', 'c'], ['a', 'B', 'c'
 assert.equal(deleteModifyConflict.conflict, true);
 assert.deepEqual(deleteModifyConflict.statusLines, [2, null, 2]);
 
-console.log('three-way diff smoke tests passed');
+const twoWay = (a, b) => JSON.parse(JSON.stringify(context.twoWay(a, b)));
+const missingKeys = twoWay(['{', '  "a": 1,', '  "b": 2', '}'],
+  ['{', '  "b": 2,', '  "c": 3', '}']);
+assert.equal(missingKeys.find(row => row.lines[0]?.text.includes('"a"')).lines[1], null);
+assert.equal(missingKeys.find(row => row.lines[1]?.text.includes('"c"')).lines[0], null);
+assert.equal(missingKeys.find(row => row.lines[0]?.text.includes('"b"')).lines[1].text, '  "b": 2,');
+
+const nestedMissing = twoWay(['{', '  "a": {', '    "id": 1', '  },', '  "tail": 0', '}'],
+  ['{', '  "b": {', '    "id": 1', '  },', '  "tail": 0', '}']);
+assert.equal(nestedMissing.some(row => row.lines[0]?.text.includes('"id"') &&
+  row.lines[1]?.text.includes('"id"')), false);
+
+const arrayInsertion = twoWay(['[', '  1,', '  2', ']'], ['[', '  0,', '  1,', '  2', ']']);
+assert.equal(arrayInsertion.find(row => row.lines[1]?.text === '  0,').lines[0], null);
+const independentInsertions = compare(['{', '  "z": 1', '}'],
+  ['{', '  "a": 1,', '  "z": 1', '}'],
+  ['{', '  "b": 1,', '  "z": 1', '}']);
+assert.equal(independentInsertions.some(row => row.conflict), false);
+assert.equal(independentInsertions.find(row => row.lines[1]?.text.includes('"a"')).lines[2], null);
+assert.equal(independentInsertions.find(row => row.lines[2]?.text.includes('"b"')).lines[1], null);
+const inserted = Array.from({ length: 3100 }, (_, i) => `inserted-${i}`);
+assert.throws(() => context.createThreeWayRows(['start', 'end'],
+  ['start', ...inserted, 'end'], ['start', ...inserted, 'end']), /Diff comparison limit/);
+const missingArrays = twoWay(['{', '  "a": [', '    1,', '    2', '  ],', '  "keep": 1', '}'],
+  ['{', '  "b": [', '    1,', '    2', '  ],', '  "keep": 1', '}']);
+assert.equal(missingArrays.some(row => row.lines[0]?.text.trim().startsWith('1') &&
+  row.lines[1]?.text.trim().startsWith('1')), false);
+console.log('two-way and three-way diff smoke tests passed');
