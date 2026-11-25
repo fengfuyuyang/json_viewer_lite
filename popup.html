@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JSON Viewer Lite</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <h1>JSON Viewer Lite</h1>
+    <button type="button" data-mode="edit">
+      <span class="menu-icon">{ }</span>
+      <span><strong>JSON 预览</strong><small>粘贴 JSON，解析后预览</small></span>
+      <span class="arrow">›</span>
+    </button>
+    <button type="button" data-mode="diff">
+      <span class="menu-icon">±</span>
+      <span><strong>JSON Diff</strong><small>双向或三向比较 JSON</small></span>
+      <span class="arrow">›</span>
+    </button>
+    <p id="popup-error" role="alert" hidden></p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
