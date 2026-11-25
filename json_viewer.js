@@ -877,11 +877,14 @@
       gutter.className = 'jvd-input-gutter';
       const overlay = document.createElement('div');
       overlay.className = 'jvd-editor-diff';
+      const measure = document.createElement('div');
+      measure.className = 'jvd-input-measure';
+      measure.setAttribute('aria-hidden', 'true');
       const area = document.createElement('div');
       area.className = 'jvd-input-area';
-      area.append(gutter, overlay, textarea);
+      area.append(gutter, measure, overlay, textarea);
       wrap.append(label, area);
-      return { side, wrap, label, textarea, gutter, overlay, area };
+      return { side, wrap, label, textarea, gutter, overlay, measure, area };
     };
     let lastFocusedInput;
     const leftEditor = createDiffEditor('left', '基准 JSON', initialLeft, '粘贴基准 JSON');
@@ -891,33 +894,139 @@
     const leftInput = leftEditor.textarea;
     const rightInput = rightEditor.textarea;
     let modeThreeWay = false;
+    let wrapEnabled = false;
+    let syncEnabled = true;
+    let alignedRows = [];
+    let scrollSource = leftEditor;
     thirdEditor.wrap.hidden = true;
     inputs.append(leftEditor.wrap, rightEditor.wrap, thirdEditor.wrap);
     lastFocusedInput = leftInput;
-    const syncEditorScroll = ({ textarea, gutter, overlay }) => {
+    const syncEditorScroll = ({ textarea, gutter, overlay, measure }) => {
       // Mirror the text viewport, excluding native scrollbars, so the last line stays aligned.
       overlay.style.width = `${textarea.clientWidth}px`;
       overlay.style.height = `${textarea.clientHeight}px`;
       gutter.style.height = `${textarea.clientHeight}px`;
+      measure.style.width = `${textarea.clientWidth}px`;
       gutter.scrollTop = textarea.scrollTop;
       overlay.scrollTop = textarea.scrollTop;
       overlay.scrollLeft = textarea.scrollLeft;
     };
-    const updateGutter = (textarea, gutter) => {
-      const lineCount = Math.max(1, textarea.value.split('\n').length);
+    const updateWrappedGutter = (editor) => {
+      if (!wrapEnabled || editor.wrap.hidden || !editor.textarea.clientWidth ||
+          editor.measuredWidth === editor.textarea.clientWidth) return;
+      const heights = Array.from(editor.measure.children, row => row.offsetHeight);
+      let offset = 10;
+      editor.lineOffsets = heights.map(height => {
+        const top = offset;
+        offset += height;
+        return top;
+      });
+      editor.lineHeights = heights;
+      const fragment = document.createDocumentFragment();
+      heights.forEach((height, index) => {
+        const line = document.createElement('div');
+        line.className = 'jvd-gutter-line';
+        line.textContent = String(index + 1);
+        line.style.height = `${height}px`;
+        fragment.appendChild(line);
+      });
+      editor.gutter.replaceChildren(fragment);
+      editor.measuredWidth = editor.textarea.clientWidth;
+    };
+    const updateGutter = (editor) => {
+      const { textarea, gutter, measure } = editor;
+      const lines = textarea.value.split('\n');
+      const lineCount = lines.length;
+      editor.lineCount = lineCount;
       gutter.parentElement.style.setProperty('--jvd-gutter-width',
         `max(42px, calc(${String(lineCount).length}ch + 13px))`);
-      gutter.textContent = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n');
-      gutter.scrollTop = textarea.scrollTop;
+      editor.measuredWidth = -1;
+      if (wrapEnabled) {
+        const fragment = document.createDocumentFragment();
+        lines.forEach(text => {
+          const row = document.createElement('div');
+          row.className = 'jvd-overlay-side';
+          row.textContent = text || ' ';
+          fragment.appendChild(row);
+        });
+        measure.replaceChildren(fragment);
+      } else {
+        measure.replaceChildren();
+        editor.lineOffsets = null;
+        editor.lineHeights = null;
+        gutter.textContent = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n');
+      }
+      syncEditorScroll(editor);
+      updateWrappedGutter(editor);
+      syncEditorScroll(editor);
+    };
+    const setEditorScroll = (editor, top, left = editor.textarea.scrollLeft) => {
+      editor.textarea.scrollTop = top;
+      editor.textarea.scrollLeft = left;
+      editor.pendingScroll = { top: editor.textarea.scrollTop, left: editor.textarea.scrollLeft };
+      syncEditorScroll(editor);
+    };
+    const lineTop = (editor, index) => editor.lineOffsets?.[index] ?? 10 + index * 18;
+    const lineHeight = (editor, index) => editor.lineHeights?.[index] ?? 18;
+    const scrollAnchor = (editor) => {
+      const top = editor.textarea.scrollTop;
+      let line = Math.max(0, Math.floor((top - 10) / 18));
+      if (editor.lineOffsets) {
+        let low = 0;
+        let high = editor.lineOffsets.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (editor.lineOffsets[middle] <= top) low = middle + 1;
+          else high = middle;
+        }
+        line = Math.max(0, low - 1);
+      }
+      line = Math.min(line, editor.lineCount - 1);
+      return { line, fraction: (top - lineTop(editor, line)) / lineHeight(editor, line) };
+    };
+    const syncOtherEditors = (source) => {
+      const activeEditors = modeThreeWay ? editors : editors.slice(0, 2);
+      if (!activeEditors.includes(source)) return;
+      const input = source.textarea;
+      const maxTop = input.scrollHeight - input.clientHeight;
+      const anchor = scrollAnchor(source);
+      const alignedIndex = source.lineToAlignedRow?.[anchor.line];
+      activeEditors.forEach((editor, index) => {
+        if (editor === source) return;
+        const peerMax = editor.textarea.scrollHeight - editor.textarea.clientHeight;
+        let top;
+        if (input.scrollTop === 0) top = 0;
+        else if (maxTop > 0 && input.scrollTop >= maxTop - 1) top = peerMax;
+        else if (alignedRows.length && alignedIndex !== undefined) {
+          const line = Math.min(editor.alignedLines[alignedIndex] - 1, editor.lineCount - 1);
+          const height = alignedRows[alignedIndex].lines[index] ? lineHeight(editor, line) : 0;
+          top = lineTop(editor, line) + anchor.fraction * height;
+        } else {
+          top = maxTop > 0 ? input.scrollTop / maxTop * peerMax : 0;
+        }
+        setEditorScroll(editor, Math.max(0, top), wrapEnabled ? 0 : input.scrollLeft);
+      });
     };
     for (const editor of editors) {
-      const { textarea, gutter } = editor;
-      textarea.addEventListener('input', () => updateGutter(textarea, gutter));
-      textarea.addEventListener('scroll', () => syncEditorScroll(editor), { passive: true });
-      updateGutter(textarea, gutter);
+      const { textarea } = editor;
+      textarea.addEventListener('input', () => updateGutter(editor));
+      textarea.addEventListener('scroll', () => {
+        syncEditorScroll(editor);
+        const pending = editor.pendingScroll;
+        editor.pendingScroll = null;
+        // Scroll events are asynchronous; ignore echoes from programmatically moved peers.
+        if (pending && pending.top === textarea.scrollTop && pending.left === textarea.scrollLeft) return;
+        scrollSource = editor;
+        if (syncEnabled) syncOtherEditors(editor);
+      }, { passive: true });
+      updateGutter(editor);
     }
     const resizeObserver = new ResizeObserver(() => {
-      editors.filter(editor => !editor.wrap.hidden).forEach(syncEditorScroll);
+      editors.filter(editor => !editor.wrap.hidden).forEach(editor => {
+        syncEditorScroll(editor);
+        updateWrappedGutter(editor);
+        syncEditorScroll(editor);
+      });
     });
     editors.forEach(editor => resizeObserver.observe(editor.textarea));
 
@@ -968,6 +1077,17 @@
     underline.type = 'checkbox';
     underline.checked = false;
     underlineLabel.append(underline, document.createTextNode('显示差异下划线'));
+    const wrapLabel = document.createElement('label');
+    wrapLabel.className = 'jvd-diff-option';
+    const wrapLines = document.createElement('input');
+    wrapLines.type = 'checkbox';
+    wrapLabel.append(wrapLines, document.createTextNode('自动换行'));
+    const syncLabel = document.createElement('label');
+    syncLabel.className = 'jvd-diff-option';
+    const syncScroll = document.createElement('input');
+    syncScroll.type = 'checkbox';
+    syncScroll.checked = true;
+    syncLabel.append(syncScroll, document.createTextNode('同步滚动'));
 
     const diffNav = document.createElement('div');
     diffNav.className = 'jvd-diff-nav';
@@ -976,7 +1096,7 @@
     const nextDiff = makeControl('下一个', '下一处差异', 'jv-btn');
     const lastDiff = makeControl('最后一个', '最后一处差异', 'jv-btn');
     firstDiff.disabled = prevDiff.disabled = nextDiff.disabled = lastDiff.disabled = true;
-    diffNav.append(firstDiff, prevDiff, nextDiff, lastDiff, showDiffLabel, underlineLabel);
+    diffNav.append(firstDiff, prevDiff, nextDiff, lastDiff, showDiffLabel, underlineLabel, wrapLabel, syncLabel);
     toolbar.append(diffNav);
 
     const lcsRows = (leftLines, rightLines) => {
@@ -1237,8 +1357,7 @@
         const line = target.scrollLines[index];
         const row = editor.overlay.children[Math.min(line, editor.overlay.children.length) - 1];
         if (!row) return;
-        editor.textarea.scrollTop = Math.max(0, row.offsetTop - editor.textarea.clientHeight / 2);
-        syncEditorScroll(editor);
+        setEditorScroll(editor, Math.max(0, row.offsetTop - editor.textarea.clientHeight / 2));
       });
       updateDiffNavigation();
     };
@@ -1280,16 +1399,17 @@
       const row = match.closest('.jvd-diff-row');
       const editor = editors.find(editor => editor.side === row.dataset.side);
       const input = editor.textarea;
-      input.scrollTop = Math.max(0, row.offsetTop - input.clientHeight / 2);
-      syncEditorScroll(editor);
+      setEditorScroll(editor, Math.max(0, row.offsetTop - input.clientHeight / 2));
       const range = document.createRange();
       range.selectNodeContents(match);
-      const matchRect = range.getBoundingClientRect();
+      const matchRect = range.getClientRects()[0] || range.getBoundingClientRect();
       const inputRect = input.getBoundingClientRect();
       const textStart = inputRect.left + parseFloat(getComputedStyle(input).paddingLeft);
-      input.scrollLeft = Math.max(0, input.scrollLeft + matchRect.left - textStart -
+      const top = Math.max(0, input.scrollTop + matchRect.top - inputRect.top - input.clientHeight / 2);
+      const left = wrapEnabled ? 0 : Math.max(0, input.scrollLeft + matchRect.left - textStart -
         (input.clientWidth - 20) / 2);
-      syncEditorScroll(editor);
+      setEditorScroll(editor, top, left);
+      if (syncEnabled) syncOtherEditors(editor);
       updateSearchNavigation();
     };
     const renderLineRows = (rows) => {
@@ -1297,6 +1417,11 @@
       const lineMeta = new Map(activeEditors.map(editor => [editor.side, new Map()]));
       let hunk = 0;
       const lastLines = activeEditors.map(() => 0);
+      alignedRows = rows;
+      activeEditors.forEach(editor => {
+        editor.alignedLines = [];
+        editor.lineToAlignedRow = [];
+      });
       diffHunks = [];
       const hunkElements = new Map();
       activeEditors.forEach(editor => editor.overlay.replaceChildren());
@@ -1304,11 +1429,12 @@
         editor.overlay.replaceChildren();
         editor.area.classList.remove('has-diff');
       });
-      for (const row of rows) {
+      for (const [rowIndex, row] of rows.entries()) {
         if (row.kind !== 'same') hunk++;
         row.lines.forEach((line, index) => {
           const editor = activeEditors[index];
           if (line) lastLines[index] = line.number;
+          if (line) editor.lineToAlignedRow[line.number - 1] = rowIndex;
           if (line) lineMeta.get(editor.side).set(line.number, {
             kind: row.kind,
             hunk: row.kind !== 'same' && row.changed[index] ? hunk : null,
@@ -1317,10 +1443,12 @@
             conflict: row.conflict && index > 0,
           });
         });
+        const scrollLines = row.statusLines.map((line, index) => line ?? lastLines[index] + 1);
+        activeEditors.forEach((editor, index) => editor.alignedLines.push(scrollLines[index]));
         if (row.kind !== 'same') {
           diffHunks.push({
             number: hunk, row, statusLines: row.statusLines,
-            scrollLines: row.statusLines.map((line, index) => line ?? lastLines[index] + 1),
+            scrollLines,
             element: null,
           });
         }
@@ -1351,6 +1479,7 @@
         });
         overlay.replaceChildren(fragment);
         syncEditorScroll(editor);
+        updateWrappedGutter(editor);
       }
       diffHunks.forEach(item => { item.element = hunkElements.get(item.number) || null; });
       activeEditors.forEach(editor => {
@@ -1365,7 +1494,9 @@
       editors.forEach(editor => {
         editor.overlay.replaceChildren();
         editor.area.classList.remove('has-diff');
+        editor.lineToAlignedRow = null;
       });
+      alignedRows = [];
       status.hidden = true;
       status.textContent = '';
       searchInput.disabled = true;
@@ -1447,7 +1578,7 @@
         }
         activeEditors.forEach((editor, index) => {
           editor.textarea.value = formattedValues[index];
-          updateGutter(editor.textarea, editor.gutter);
+          updateGutter(editor);
         });
         restoreEditor = {
           input: activeInput,
@@ -1522,6 +1653,23 @@
       });
     });
     underline.addEventListener('change', renderSearch);
+    wrapLines.addEventListener('change', () => {
+      const anchors = editors.map(scrollAnchor);
+      wrapEnabled = wrapLines.checked;
+      inputs.classList.toggle('jvd-wrap-lines', wrapEnabled);
+      editors.forEach((editor, index) => {
+        updateGutter(editor);
+        const anchor = anchors[index];
+        setEditorScroll(editor, Math.max(0, lineTop(editor, anchor.line) +
+          anchor.fraction * lineHeight(editor, anchor.line)), 0);
+      });
+    });
+    syncScroll.addEventListener('change', () => {
+      syncEnabled = syncScroll.checked;
+      if (syncEnabled) {
+        syncOtherEditors(scrollSource.wrap.hidden ? leftEditor : scrollSource);
+      }
+    });
     searchInput.addEventListener('input', renderSearch);
     searchInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
