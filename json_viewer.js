@@ -896,7 +896,7 @@
     const heading = document.createElement('strong');
     heading.textContent = 'JSON Diff';
     const close = makeControl('关闭', '关闭 Diff', 'jv-btn');
-    header.append(heading, close);
+    header.append(heading);
 
     const inputs = document.createElement('div');
     inputs.className = 'jvd-inputs';
@@ -1237,7 +1237,7 @@
     const error = document.createElement('span');
     error.className = 'jvd-error';
     error.setAttribute('role', 'alert');
-    toolbar.append(modeSwitch, compare, searchWrap, status, error);
+    toolbar.append(modeSwitch, compare, close, searchWrap, status, error);
 
     const showDiffLabel = document.createElement('label');
     showDiffLabel.className = 'jvd-diff-option';

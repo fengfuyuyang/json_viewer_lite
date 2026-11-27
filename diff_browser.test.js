@@ -27,6 +27,12 @@ async function openDiff(width = 1280, height = 800, standalone = false) {
       element.className = 'jvd-standalone';
     });
   }
+  const format = await page.getByRole('button', { name: '格式化并排序当前模式下的 JSON 对象键', exact: true }).boundingBox();
+  const close = await page.getByRole('button', { name: '关闭 Diff', exact: true }).boundingBox();
+  assert.equal(close.y, format.y, 'Diff close must share the formatting action row');
+  assert.ok(close.x >= format.x + format.width && close.x - format.x - format.width <= 12,
+    'Diff close must be adjacent to the formatting action');
+  assert.ok(close.x + close.width <= 270, 'Diff close must remain in the left action group');
   return page;
 }
 
