@@ -19,14 +19,16 @@ async function openViewer(text, width = 1280, height = 800) {
   return page;
 }
 
-async function openDiff(width = 1280, height = 800, standalone = false) {
+async function assertDiffFullscreen(page, width, height) {
+  const bounds = await page.locator('.jvd-panel').boundingBox();
+  assert.deepEqual(bounds, { x: 0, y: 0, width, height },
+    'Diff must fill the viewport without dialog margins or size caps');
+}
+
+async function openDiff(width = 1280, height = 800) {
   const page = await openViewer('{"seed":true}', width, height);
   await page.getByRole('button', { name: 'Diff', exact: true }).click();
-  if (standalone) {
-    await page.locator('#jv-diff-backdrop').evaluate(element => {
-      element.className = 'jvd-standalone';
-    });
-  }
+  await assertDiffFullscreen(page, width, height);
   const format = await page.getByRole('button', { name: '格式化并排序当前模式下的 JSON 对象键', exact: true }).boundingBox();
   const close = await page.getByRole('button', { name: '关闭 Diff', exact: true }).boundingBox();
   assert.equal(close.y, format.y, 'Diff close must share the formatting action row');
@@ -123,8 +125,8 @@ function saveScreenshot(page, name) {
   return page.screenshot({ path: path.join(process.env.JSON_VIEWER_TEST_SCREENSHOTS, `${name}.png`) });
 }
 
-async function testLargeJson(standalone) {
-  const page = await openDiff(1280, 800, standalone);
+async function testLargeJson(wide) {
+  const page = await openDiff(wide ? 1920 : 1280, wide ? 1200 : 800);
   try {
     const base = Object.fromEntries(Array.from({ length: 1200 }, (_, i) =>
       [`item_${String(i).padStart(4, '0')}`, `value-${i}`]));
@@ -140,8 +142,9 @@ async function testLargeJson(standalone) {
       input.dispatchEvent(new Event('scroll'));
     }));
     await assertScrollAligned(page, true);
-    await saveScreenshot(page, standalone ? 'large-standalone' : 'large-overlay');
+    await saveScreenshot(page, wide ? 'large-wide' : 'large-page');
     await page.setViewportSize({ width: 1100, height: 600 });
+    await assertDiffFullscreen(page, 1100, 600);
     await assertContained(page);
     await assertScrollAligned(page);
   } finally {
@@ -183,7 +186,7 @@ async function testLongLines() {
 }
 
 async function testMobile(width, height) {
-  const page = await openDiff(width, height, true);
+  const page = await openDiff(width, height);
   try {
     await page.getByRole('button', { name: '比较共同基准与两个版本', exact: true }).click();
     await compare(page, ['{"x":1}', '{"x":2}', '{"x":3}']);
@@ -558,7 +561,7 @@ function assertAlignedPanes(panes) {
 }
 
 async function testMissingKeyPlaceholders(width, height, wrapped) {
-  const page = await openDiff(width, height, true);
+  const page = await openDiff(width, height);
   try {
     if (wrapped) await page.getByRole('checkbox', { name: '自动换行', exact: true }).check();
     const fixtures = [
@@ -683,6 +686,8 @@ async function testJsonEditorFormatting(width, height) {
       const tree = await page.locator('#jv-content').innerHTML();
       await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
       const input = page.getByRole('textbox', { name: 'JSON 内容', exact: true });
+      assert.equal(await page.locator('#jv-editor-backdrop')
+        .getByRole('checkbox', { name: '自动换行', exact: true }).isChecked(), true);
       assert.equal(await input.inputValue(), expected, 'first opening must format JSON without submitting a preview');
       assert.equal(await input.evaluate(element => element === document.activeElement), true);
       const preview = await page.getByRole('button', { name: '解析 JSON 并显示预览', exact: true }).boundingBox();
@@ -740,6 +745,103 @@ async function testJsonEditorRoundtrip() {
   }
 }
 
+async function testWebpageDiffFullscreen() {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.on('pageerror', error => errors.push(error.message));
+  const url = 'http://json-viewer.test/data.json';
+  try {
+    await page.route(url, route => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ original: true, nested: { value: 1 } }),
+    }));
+    await page.goto(url);
+    await page.addStyleTag({ content: styles });
+    await page.addScriptTag({ content: source });
+    const original = await page.locator('#jv-content').innerHTML();
+    await page.getByRole('button', { name: 'Diff', exact: true }).click();
+    await assertDiffFullscreen(page, 1280, 800);
+    await page.setViewportSize({ width: 1920, height: 1200 });
+    await assertDiffFullscreen(page, 1920, 1200);
+    await saveScreenshot(page, 'webpage-diff-fullscreen-desktop');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await assertDiffFullscreen(page, 320, 568);
+    await saveScreenshot(page, 'webpage-diff-fullscreen-mobile');
+    await page.getByRole('button', { name: '关闭 Diff', exact: true }).click();
+    assert.equal(await page.locator('#jv-diff-backdrop').count(), 0);
+    assert.equal(await page.locator('#jv-content').innerHTML(), original,
+      'closing a webpage Diff must preserve the original JSON viewer');
+    assert.equal(page.url(), url, 'closing a webpage Diff must not close or navigate the browser tab');
+  } finally {
+    await page.close();
+  }
+}
+
+async function testJsonEditorWrapping(width, height) {
+  const value = {
+    payload: `WRAP_MARKER ${'x'.repeat(10000)} ${'中文 😀 '.repeat(60)}`,
+    nested: { items: [1, null, true] },
+  };
+  const page = await openViewer(JSON.stringify(value), width, height);
+  try {
+    const tree = await page.locator('#jv-content').innerHTML();
+    await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+    const input = page.getByRole('textbox', { name: 'JSON 内容', exact: true });
+    const checkbox = page.locator('#jv-editor-backdrop')
+      .getByRole('checkbox', { name: '自动换行', exact: true });
+    const expected = await input.inputValue();
+    assert.equal(await checkbox.isChecked(), true, 'editor wrapping must be enabled by default');
+    await frame(page);
+    const wrapped = await input.evaluate(element => ({
+      width: element.clientWidth, scrollWidth: element.scrollWidth,
+      height: element.clientHeight, scrollHeight: element.scrollHeight,
+    }));
+    assert.ok(wrapped.scrollWidth <= wrapped.width + 1, 'long strings must wrap without horizontal scrolling');
+    assert.ok(wrapped.scrollHeight > wrapped.height, 'wrapped content must remain vertically scrollable');
+    await input.evaluate(element => { element.setSelectionRange(12, 24); });
+    await checkbox.uncheck();
+    await frame(page);
+    const unwrapped = await input.evaluate(element => ({
+      width: element.clientWidth, scrollWidth: element.scrollWidth, text: element.value,
+      start: element.selectionStart, end: element.selectionEnd,
+    }));
+    assert.ok(unwrapped.scrollWidth > unwrapped.width + 1000, 'disabling wrapping must restore horizontal scrolling');
+    assert.equal(unwrapped.text, expected, 'wrapping must not add line breaks to JSON');
+    assert.equal(unwrapped.start, 12);
+    assert.equal(unwrapped.end, 24);
+    await checkbox.check();
+    await frame(page);
+    assert.equal(await input.inputValue(), expected);
+    assert.equal(await input.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+    const bounds = await input.boundingBox();
+    assert.ok(bounds.height > 100 && bounds.x >= 0 && bounds.y >= 0 &&
+      bounds.x + bounds.width <= width && bounds.y + bounds.height <= height + 1);
+    const label = await page.locator('.jve-wrap-option').boundingBox();
+    const header = await page.locator('.jve-header').boundingBox();
+    assert.ok(label.x >= 0 && label.x + label.width <= width &&
+      label.y + label.height <= header.y + header.height + 1 &&
+      header.y + header.height <= bounds.y, 'wrapping controls must fit without covering the input');
+    await saveScreenshot(page, `json-editor-wrapped-${width}-${height}`);
+    const draft = `{"partial":"${'y'.repeat(1800)}`;
+    await input.fill(draft);
+    await checkbox.uncheck();
+    await checkbox.check();
+    assert.equal(await input.inputValue(), draft, 'toggling wrapping must preserve invalid drafts');
+    assert.equal(await page.locator('.jve-error').textContent(), '');
+    assert.equal(await page.locator('#jv-content').innerHTML(), tree);
+    await input.fill(expected);
+    await checkbox.uncheck();
+    await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).click();
+    await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+    assert.equal(await checkbox.isChecked(), true, 'each newly opened editor must default to wrapped text');
+    assert.equal(await input.inputValue(), expected);
+    await page.getByRole('button', { name: '解析 JSON 并显示预览', exact: true }).click();
+    assert.equal(await page.locator('#jv-editor-backdrop').count(), 0);
+    assert.match(await page.locator('#jv-content').textContent(), /WRAP_MARKER/);
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   browser = await chromium.launch({
     headless: true,
@@ -768,8 +870,12 @@ async function main() {
     await testJsonEditorFormatting(1280, 800);
     await testJsonEditorFormatting(320, 568);
     await testJsonEditorRoundtrip();
+    await testWebpageDiffFullscreen();
+    await testJsonEditorWrapping(1280, 800);
+    await testJsonEditorWrapping(320, 568);
+    await testJsonEditorWrapping(240, 400);
     assert.deepEqual(errors, [], 'browser must not report uncaught errors');
-    console.log('viewer browser regression tests passed (20 scenarios)');
+    console.log('viewer browser regression tests passed (24 scenarios)');
   } finally {
     await browser.close();
   }

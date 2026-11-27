@@ -829,7 +829,13 @@
     };
     close.addEventListener('click', closeEditor);
     actions.append(render, close);
-    header.append(actions, heading);
+    const wrapLabel = document.createElement('label');
+    wrapLabel.className = 'jve-wrap-option';
+    const wrapLines = document.createElement('input');
+    wrapLines.type = 'checkbox';
+    wrapLines.checked = true;
+    wrapLabel.append(wrapLines, document.createTextNode('自动换行'));
+    header.append(actions, heading, wrapLabel);
     const textarea = document.createElement('textarea');
     textarea.value = initialText;
     if (initialText.trim()) {
@@ -845,6 +851,9 @@
     textarea.spellcheck = false;
     textarea.className = 'jve-input';
     textarea.setAttribute('aria-label', 'JSON 内容');
+    wrapLines.addEventListener('change', () => {
+      textarea.classList.toggle('jve-no-wrap', !wrapLines.checked);
+    });
     textarea.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
         event.preventDefault();
@@ -888,7 +897,7 @@
     if (document.getElementById('jv-diff-backdrop')) return;
     const backdrop = document.createElement('div');
     backdrop.id = 'jv-diff-backdrop';
-    backdrop.className = location.protocol === 'chrome-extension:' ? 'jvd-standalone' : 'jvd-overlay';
+    backdrop.className = 'jvd-standalone';
     const panel = document.createElement('section');
     panel.className = 'jvd-panel';
     const header = document.createElement('header');
