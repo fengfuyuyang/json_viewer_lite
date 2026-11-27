@@ -396,7 +396,6 @@
 }
 .jve-header strong { font-size: 14px; font-weight: 600; }
 .jve-actions { display: flex; align-items: center; gap: 6px; }
-.jve-header > .jv-btn { margin-left: auto; }
 .jve-error {
   flex: 0 0 auto; min-height: 18px;
   color: #b42318; font-size: 12px; overflow-wrap: anywhere;

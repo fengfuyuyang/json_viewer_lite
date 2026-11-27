@@ -770,6 +770,36 @@
 
   // ─── 主入口 ──────────────────────────────────────────────────────────────────
 
+  function formatJsonEditorText(text) {
+    JSON.parse(text);
+    // Format validated tokens without reconstructing values or rounding numeric identifiers.
+    const tokens = text.match(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\],:]/g);
+    const parts = [];
+    let depth = 0;
+    const newline = () => parts.push('\n', '  '.repeat(depth));
+    tokens.forEach((token, index) => {
+      if (token === '{' || token === '[') {
+        parts.push(token);
+        if (tokens[index + 1] !== (token === '{' ? '}' : ']')) {
+          if (++depth > 1000) throw new RangeError('JSON nesting too deep to format');
+          newline();
+        }
+      } else if (token === '}' || token === ']') {
+        if (tokens[index - 1] !== (token === '}' ? '{' : '[')) {
+          depth--;
+          newline();
+        }
+        parts.push(token);
+      } else if (token === ',') {
+        parts.push(token);
+        newline();
+      } else {
+        parts.push(token === ':' ? ': ' : token);
+      }
+    });
+    return parts.join('');
+  }
+
   function openJsonEditor(onSubmit, initialText = '') {
     if (document.getElementById('jv-editor-backdrop')) return;
     const backdrop = document.createElement('div');
@@ -798,10 +828,19 @@
       }
     };
     close.addEventListener('click', closeEditor);
-    actions.append(render);
-    header.append(actions, heading, close);
+    actions.append(render, close);
+    header.append(actions, heading);
     const textarea = document.createElement('textarea');
     textarea.value = initialText;
+    if (initialText.trim()) {
+      try {
+        const { rawText, jsonpFun } = matchJsonp(initialText.trim());
+        const formatted = formatJsonEditorText(rawText);
+        textarea.value = jsonpFun ? `${jsonpFun}(${formatted});` : formatted;
+      } catch {
+        // Leave unparseable or excessively deep input available for manual editing.
+      }
+    }
     textarea.placeholder = '在此粘贴 JSON 内容';
     textarea.spellcheck = false;
     textarea.className = 'jve-input';
@@ -1978,7 +2017,8 @@
       json = value;
       currentJson = value;
       jsonpFun = jsonp;
-      sourceForEditor = JSON.stringify(value, null, 2);
+      const formatted = JSON.stringify(value, null, 2);
+      sourceForEditor = jsonp ? `${jsonp}(${formatted});` : formatted;
       keySorted = false;
       sortedJson = undefined;
       btnSort.classList.remove('active');

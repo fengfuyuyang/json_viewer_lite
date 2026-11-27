@@ -9,12 +9,18 @@ const styles = readSource('viewer.css');
 const errors = [];
 let browser;
 
-async function openDiff(width = 1280, height = 800, standalone = false) {
+async function openViewer(text, width = 1280, height = 800) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.on('pageerror', error => errors.push(error.message));
-  await page.setContent('<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><pre>{"seed":true}</pre></body></html>');
+  await page.setContent('<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><pre></pre></body></html>');
+  await page.locator('pre').evaluate((pre, value) => { pre.textContent = value; }, text);
   await page.addStyleTag({ content: styles });
   await page.addScriptTag({ content: source });
+  return page;
+}
+
+async function openDiff(width = 1280, height = 800, standalone = false) {
+  const page = await openViewer('{"seed":true}', width, height);
   await page.getByRole('button', { name: 'Diff', exact: true }).click();
   if (standalone) {
     await page.locator('#jv-diff-backdrop').evaluate(element => {
@@ -650,6 +656,84 @@ async function testEditingWithPlaceholders() {
   }
 }
 
+async function testJsonEditorFormatting(width, height) {
+  const fixtures = [
+    { value: { z: 1, a: { text: 'quotes " and newline\n', enabled: true }, items: [null, 2] } },
+    { value: [1, { nested: [false, null] }, 'text'] },
+    { value: null },
+    { value: { items: [1, null, true], nested: { key: 2 } }, callback: 'callback.deep' },
+    { value: Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`item_${index}`, index])) },
+    { raw: '{"id":9007199254740993,"value":1e+20,"key":1,"key":2}',
+      pretty: '{\n  "id": 9007199254740993,\n  "value": 1e+20,\n  "key": 1,\n  "key": 2\n}' },
+    { raw: '{"escaped":"\\u4e2d\\/"}', pretty: '{\n  "escaped": "\\u4e2d\\/"\n}' },
+  ];
+  for (const [index, fixture] of fixtures.entries()) {
+    const raw = fixture.raw ?? JSON.stringify(fixture.value);
+    const initial = fixture.callback ? `${fixture.callback}(${raw});` : raw;
+    const pretty = fixture.pretty ?? JSON.stringify(fixture.value, null, 2);
+    const expected = fixture.callback ? `${fixture.callback}(${pretty});` : pretty;
+    const page = await openViewer(initial, width, height);
+    try {
+      const tree = await page.locator('#jv-content').innerHTML();
+      await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+      const input = page.getByRole('textbox', { name: 'JSON 内容', exact: true });
+      assert.equal(await input.inputValue(), expected, 'first opening must format JSON without submitting a preview');
+      assert.equal(await input.evaluate(element => element === document.activeElement), true);
+      const preview = await page.getByRole('button', { name: '解析 JSON 并显示预览', exact: true }).boundingBox();
+      const close = await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).boundingBox();
+      assert.ok(close.x >= preview.x + preview.width && close.x - preview.x - preview.width <= 12,
+        'close must be adjacent to the preview action');
+      assert.ok(close.x + close.width < 250, 'close must remain in the left action group');
+      const bounds = await input.boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width &&
+        bounds.y + bounds.height <= height + 1, 'formatted editor must fit the viewport');
+      if (index === 0) await saveScreenshot(page, `json-editor-${width}-${height}`);
+      await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).click();
+      assert.equal(await page.locator('#jv-editor-backdrop').count(), 0);
+      assert.equal(await page.locator('#jv-content').innerHTML(), tree,
+        'formatting on open must not implicitly submit or alter the preview');
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function testJsonEditorRoundtrip() {
+  for (const callback of [null, 'callback.deep']) {
+    const original = { original: true, items: [1, 2] };
+    const edited = { newField: 'updated', items: [false, null] };
+    const serialize = (value, indent) => {
+      const text = JSON.stringify(value, null, indent);
+      return callback ? `${callback}(${text});` : text;
+    };
+    const page = await openViewer(serialize(original));
+    try {
+      const tree = await page.locator('#jv-content').innerHTML();
+      await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+      await page.getByRole('textbox', { name: 'JSON 内容', exact: true }).fill(serialize(edited, 2));
+      await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).click();
+      assert.equal(await page.locator('#jv-content').innerHTML(), tree, 'closing must discard an unsubmitted draft');
+      await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+      const input = page.getByRole('textbox', { name: 'JSON 内容', exact: true });
+      assert.equal(await input.inputValue(), serialize(original, 2), 'reopening must restore the original formatted JSON');
+      await input.fill('{"invalid":');
+      await page.getByRole('button', { name: '解析 JSON 并显示预览', exact: true }).click();
+      assert.match(await page.locator('.jve-error').textContent(), /JSON 格式错误/);
+      assert.equal(await input.inputValue(), '{"invalid":', 'invalid drafts must remain available for editing');
+      await input.fill(serialize(edited, 2));
+      await input.press('Control+Enter');
+      assert.equal(await page.locator('#jv-editor-backdrop').count(), 0);
+      assert.match(await page.locator('#jv-content').textContent(), /newField/);
+      if (callback) assert.equal(await page.locator('.jv-jsonp').first().textContent(), `${callback}(`);
+      await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+      assert.equal(await page.getByRole('textbox', { name: 'JSON 内容', exact: true }).inputValue(),
+        serialize(edited, 2), 'preview submission must retain JSONP wrapping when reopening');
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function main() {
   browser = await chromium.launch({
     headless: true,
@@ -675,8 +759,11 @@ async function main() {
     await testMissingKeyPlaceholders(390, 844, true);
     await testThreeWayPlaceholders();
     await testEditingWithPlaceholders();
+    await testJsonEditorFormatting(1280, 800);
+    await testJsonEditorFormatting(320, 568);
+    await testJsonEditorRoundtrip();
     assert.deepEqual(errors, [], 'browser must not report uncaught errors');
-    console.log('diff browser regression tests passed (17 scenarios)');
+    console.log('viewer browser regression tests passed (20 scenarios)');
   } finally {
     await browser.close();
   }
