@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "JSON Viewer Lite",
-  "version": "3.4.0",
+  "version": "3.5.0",
   "description": "JSON 预览与结构化 Diff",
   "action": {
     "default_title": "JSON Viewer Lite",

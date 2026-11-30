@@ -818,6 +818,7 @@
     render.classList.add('active');
     const close = makeControl('关闭', '关闭 JSON 预览', 'jv-btn');
     const closeEditor = () => {
+      cleanupLines();
       if (location.protocol === 'chrome-extension:' && typeof chrome !== 'undefined' && chrome.tabs?.getCurrent) {
         chrome.tabs.getCurrent(tab => {
           if (tab?.id !== undefined) chrome.tabs.remove(tab.id);
@@ -851,8 +852,88 @@
     textarea.spellcheck = false;
     textarea.className = 'jve-input';
     textarea.setAttribute('aria-label', 'JSON 内容');
+    const inputArea = document.createElement('div');
+    inputArea.className = 'jve-input-area';
+    const gutter = document.createElement('div');
+    gutter.className = 'jve-input-gutter';
+    gutter.setAttribute('aria-hidden', 'true');
+    const measure = document.createElement('div');
+    measure.className = 'jve-input-measure';
+    measure.setAttribute('aria-hidden', 'true');
+    inputArea.append(gutter, measure, textarea);
+    let lineUpdateFrame = null;
+    let measuredText = null;
+    let measuredWidth = -1;
+    let measuredWrap = null;
+    const syncLineScroll = () => {
+      gutter.style.height = `${textarea.clientHeight}px`;
+      gutter.scrollTop = textarea.scrollTop;
+    };
+    const updateLines = () => {
+      if (!textarea.clientWidth) return;
+      const text = textarea.value;
+      const textChanged = text !== measuredText;
+      const lines = text.split('\n');
+      const wrapping = wrapLines.checked;
+      inputArea.style.setProperty('--jve-gutter-width',
+        `max(42px, calc(${String(lines.length).length}ch + 13px))`);
+      const width = textarea.clientWidth;
+      if (textChanged || width !== measuredWidth || wrapping !== measuredWrap) {
+        if (wrapping) {
+          if (textChanged || measure.childElementCount !== lines.length) {
+            const fragment = document.createDocumentFragment();
+            lines.forEach(text => {
+              const row = document.createElement('div');
+              row.className = 'jve-measure-line';
+              row.textContent = text || ' ';
+              fragment.appendChild(row);
+            });
+            measure.replaceChildren(fragment);
+          }
+          measure.style.width = `${width}px`;
+        } else {
+          measure.replaceChildren();
+        }
+        // Read wrapped heights before writing gutter rows to avoid repeated layout work.
+        const heights = wrapping ? Array.from(measure.children, row => row.offsetHeight)
+          : lines.map(() => 18);
+        if (gutter.childElementCount !== lines.length) {
+          const fragment = document.createDocumentFragment();
+          lines.forEach((_, index) => {
+            const row = document.createElement('div');
+            row.className = 'jve-gutter-line';
+            row.textContent = String(index + 1);
+            fragment.appendChild(row);
+          });
+          gutter.replaceChildren(fragment);
+        }
+        heights.forEach((height, index) => { gutter.children[index].style.height = `${height}px`; });
+        measuredText = text;
+        measuredWidth = width;
+        measuredWrap = wrapping;
+      }
+      syncLineScroll();
+    };
+    const scheduleLines = () => {
+      if (lineUpdateFrame !== null) return;
+      lineUpdateFrame = requestAnimationFrame(() => {
+        lineUpdateFrame = null;
+        updateLines();
+      });
+    };
+    const resizeObserver = new ResizeObserver(scheduleLines);
+    resizeObserver.observe(textarea);
+    const cleanupLines = () => {
+      resizeObserver.disconnect();
+      if (lineUpdateFrame !== null) cancelAnimationFrame(lineUpdateFrame);
+      lineUpdateFrame = null;
+    };
+    textarea.addEventListener('input', scheduleLines);
+    textarea.addEventListener('scroll', syncLineScroll, { passive: true });
     wrapLines.addEventListener('change', () => {
       textarea.classList.toggle('jve-no-wrap', !wrapLines.checked);
+      inputArea.classList.toggle('jve-no-wrap', !wrapLines.checked);
+      scheduleLines();
     });
     textarea.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
@@ -882,14 +963,16 @@
       }
       try {
         onSubmit(json, jsonpFun);
+        cleanupLines();
         backdrop.remove();
       } catch (e) {
         error.textContent = `预览失败：${e.message}`;
       }
     });
-    panel.append(header, error, textarea);
+    panel.append(header, error, inputArea);
     backdrop.appendChild(panel);
     document.body.appendChild(backdrop);
+    updateLines();
     textarea.focus();
   }
 

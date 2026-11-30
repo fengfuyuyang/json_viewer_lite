@@ -689,6 +689,8 @@ async function testJsonEditorFormatting(width, height) {
       assert.equal(await page.locator('#jv-editor-backdrop')
         .getByRole('checkbox', { name: '自动换行', exact: true }).isChecked(), true);
       assert.equal(await input.inputValue(), expected, 'first opening must format JSON without submitting a preview');
+      assert.equal(await page.locator('.jve-gutter-line').count(), expected.split('\n').length,
+        'formatted JSON and JSONP must show their real source line count');
       assert.equal(await input.evaluate(element => element === document.activeElement), true);
       const preview = await page.getByRole('button', { name: '解析 JSON 并显示预览', exact: true }).boundingBox();
       const close = await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).boundingBox();
@@ -842,6 +844,112 @@ async function testJsonEditorWrapping(width, height) {
   }
 }
 
+async function assertEditorLineNumbers(page, expected) {
+  await frame(page);
+  const layout = await page.getByRole('textbox', { name: 'JSON 内容', exact: true }).evaluate(input => {
+    const area = input.closest('.jve-input-area');
+    const gutter = area.querySelector('.jve-input-gutter');
+    const measure = area.querySelector('.jve-input-measure');
+    const rows = [...gutter.children];
+    const style = getComputedStyle(gutter);
+    return {
+      text: input.value, numbers: rows.map(row => row.textContent),
+      heights: rows.map(row => row.offsetHeight),
+      measured: [...measure.children].map(row => row.offsetHeight),
+      wrapping: !input.classList.contains('jve-no-wrap'),
+      inputTop: input.scrollTop, gutterTop: gutter.scrollTop, gutterLeft: gutter.scrollLeft,
+      inputHeight: input.clientHeight, gutterHeight: gutter.clientHeight,
+      inputScrollHeight: input.scrollHeight, gutterScrollHeight: gutter.scrollHeight,
+      padding: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+      hidden: gutter.getAttribute('aria-hidden'),
+    };
+  });
+  assert.equal(layout.text, expected, 'line number updates must not change JSON text');
+  assert.deepEqual(layout.numbers, expected.split('\n').map((_, index) => String(index + 1)));
+  assert.equal(layout.hidden, 'true', 'decorative line numbers must not duplicate accessible JSON content');
+  assert.equal(layout.gutterHeight, layout.inputHeight, 'line numbers must exclude the native horizontal scrollbar');
+  assert.ok(Math.abs(layout.inputTop - layout.gutterTop) <= 1, 'line numbers must follow vertical scrolling');
+  assert.equal(layout.gutterLeft, 0, 'line numbers must stay fixed during horizontal scrolling');
+  assert.ok(Math.abs(layout.inputScrollHeight - layout.gutterScrollHeight) <= 1,
+    `line numbers must have the same scroll range (${layout.inputScrollHeight}/${layout.gutterScrollHeight})`);
+  assert.ok(Math.abs(layout.inputScrollHeight -
+    Math.max(layout.inputHeight, layout.heights.reduce((sum, height) => sum + height, layout.padding))) <= 1,
+  'wrapped source lines must use the same height as the native textarea');
+  if (layout.wrapping) assert.deepEqual(layout.heights, layout.measured);
+  else assert.ok(layout.heights.every(height => height === 18));
+}
+
+async function testJsonEditorLineNumbers(width, height) {
+  const value = { items: Array.from({ length: 120 }, (_, index) => ({ index, label: `item-${index}` })),
+    payload: 'xyz'.repeat(700) };
+  const page = await openViewer(JSON.stringify(value), width, height);
+  try {
+    await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+    const input = page.getByRole('textbox', { name: 'JSON 内容', exact: true });
+    const checkbox = page.locator('#jv-editor-backdrop')
+      .getByRole('checkbox', { name: '自动换行', exact: true });
+    const expected = await input.inputValue();
+    await assertEditorLineNumbers(page, expected);
+    assert.equal(await page.locator('.jve-gutter-line').evaluateAll(rows =>
+      rows.some(row => row.offsetHeight > 18)), true, 'long source lines must reserve wrapped height');
+    await input.evaluate(element => { element.scrollTop = (element.scrollHeight - element.clientHeight) / 2; });
+    await assertEditorLineNumbers(page, expected);
+    await saveScreenshot(page, `json-editor-lines-${width}-${height}`);
+    await checkbox.uncheck();
+    await input.evaluate(element => {
+      element.scrollLeft = element.scrollWidth;
+      element.scrollTop = element.scrollHeight;
+    });
+    await assertEditorLineNumbers(page, expected);
+    await checkbox.check();
+    await input.press('Control+End');
+    await input.press('Enter');
+    await assertEditorLineNumbers(page, `${expected}\n`);
+    const draft = `{\n\t"partial": "${'x'.repeat(10000)}\n\n${' '.repeat(600)}\n`;
+    await input.fill(draft);
+    await assertEditorLineNumbers(page, draft);
+    await page.setViewportSize({ width: 240, height: 400 });
+    await assertEditorLineNumbers(page, draft);
+    await input.fill('');
+    await assertEditorLineNumbers(page, '');
+    await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).click();
+    await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+    await assertEditorLineNumbers(page, expected);
+    await page.getByRole('button', { name: '解析 JSON 并显示预览', exact: true }).click();
+    assert.equal(await page.locator('#jv-editor-backdrop').count(), 0);
+  } finally {
+    await page.close();
+  }
+}
+
+async function testLargeEditorLineNumbers() {
+  const value = { items: Array.from({ length: 10005 }, (_, index) => index) };
+  const page = await openViewer(JSON.stringify(value));
+  try {
+    await page.getByRole('button', { name: '编辑 JSON', exact: true }).click();
+    const input = page.getByRole('textbox', { name: 'JSON 内容', exact: true });
+    const expected = await input.inputValue();
+    await input.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await assertEditorLineNumbers(page, expected);
+    const last = await page.locator('.jve-gutter-line').last().evaluate(row => {
+      const range = document.createRange();
+      range.selectNodeContents(row);
+      const rect = range.getBoundingClientRect();
+      const gutter = row.parentElement.getBoundingClientRect();
+      return { number: row.textContent, left: rect.left, right: rect.right,
+        gutterLeft: gutter.left, gutterRight: gutter.right };
+    });
+    assert.equal(last.number, String(expected.split('\n').length));
+    assert.ok(last.left >= last.gutterLeft + 5 && last.right <= last.gutterRight - 5,
+      'five-digit line numbers must not be clipped');
+    await saveScreenshot(page, 'json-editor-five-digit-lines');
+    await page.getByRole('button', { name: '关闭 JSON 预览', exact: true }).click();
+    assert.equal(await page.locator('#jv-editor-backdrop').count(), 0);
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   browser = await chromium.launch({
     headless: true,
@@ -874,8 +982,11 @@ async function main() {
     await testJsonEditorWrapping(1280, 800);
     await testJsonEditorWrapping(320, 568);
     await testJsonEditorWrapping(240, 400);
+    await testJsonEditorLineNumbers(1280, 800);
+    await testJsonEditorLineNumbers(320, 568);
+    await testLargeEditorLineNumbers();
     assert.deepEqual(errors, [], 'browser must not report uncaught errors');
-    console.log('viewer browser regression tests passed (24 scenarios)');
+    console.log('viewer browser regression tests passed (27 scenarios)');
   } finally {
     await browser.close();
   }
